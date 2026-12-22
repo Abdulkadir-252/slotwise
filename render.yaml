@@ -1,0 +1,27 @@
+# Render Blueprint: one free web service. Create it from the Render dashboard with New > Blueprint.
+# DATABASE_URL can be any PostgreSQL link (for example Neon's). On start, scripts/render-start.mjs creates
+# this app's own "slotwise" database next to it, runs the migrations and loads the demo account.
+services:
+  - type: web
+    name: slotwise
+    runtime: node
+    plan: free
+    region: frankfurt
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: node scripts/render-start.mjs
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: NODE_ENV
+        value: production
+      - key: TRUST_PROXY
+        value: "true"
+      - key: APP_URL
+        value: https://slotwise.onrender.com
+      - key: JWT_SECRET
+        generateValue: true
+      - key: EMAIL_PROVIDER
+        value: log # emails are written to the service log; set to resend and add RESEND_API_KEY to really send them
+      - key: DATABASE_URL
+        sync: false # a PostgreSQL link, e.g. Neon's connection string
