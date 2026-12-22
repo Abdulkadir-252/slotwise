@@ -183,10 +183,10 @@ Any platform that runs a Docker image and gives you PostgreSQL 14+ works (Render
 
 ### Deploying to Render
 
-The repository includes a [`render.yaml`](render.yaml) Blueprint: in the Render dashboard choose **New → Blueprint**, connect this repository and apply it. It creates the web service from the Dockerfile and a PostgreSQL database in Frankfurt, generates `JWT_SECRET` for you, and points `DATABASE_URL` at the database. Links in emails use the service's public URL automatically (`RENDER_EXTERNAL_URL`).
+The repository includes a [`render.yaml`](render.yaml) Blueprint for one free web service: in the Render dashboard choose **New → Blueprint**, connect this repository and enter a PostgreSQL link (for example a free Neon database) as `DATABASE_URL`. On start, [`scripts/render-start.mjs`](scripts/render-start.mjs) creates this app's own `slotwise` database on that server, so several apps can share one PostgreSQL account without sharing tables, then runs the migrations, loads the demo account and starts the server. `JWT_SECRET` is generated for you.
 
 - Emails go to the service logs until you set `EMAIL_PROVIDER=resend` with `RESEND_API_KEY` (or `smtp` with `SMTP_*`).
-- On Render's free plan the service sleeps when idle (the first request takes about a minute), and a free database expires after 30 days. Render allows one free database per workspace.
+- On Render's free plan the service sleeps when idle, so the first request after a pause takes about a minute.
 
 ## Project layout
 
