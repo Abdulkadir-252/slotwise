@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Typecheck & tests (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run test:coverage
+      - run: npm run build
+      - name: Dependency audit (production deps)
+        run: npm audit --omit=dev --audit-level=high
+
+  postgres:
+    name: End-to-end against PostgreSQL + Mailpit
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: slotwise
+          POSTGRES_PASSWORD: slotwise
+          POSTGRES_DB: slotwise
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U slotwise" --health-interval 3s --health-retries 20
+      mailpit:
+        image: axllent/mailpit:latest
+        ports: ["1025:1025", "8025:8025"]
+    env:
+      DATABASE_URL: postgres://slotwise:slotwise@localhost:5432/slotwise
+      JWT_SECRET: ci-only-secret-ci-only-secret-ci-only-0
+      EMAIL_PROVIDER: smtp
+      SMTP_HOST: localhost
+      SMTP_PORT: "1025"
+      OUTBOX_POLL_MS: "500"
+      LOG_LEVEL: warn
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Start server
+        run: |
+          NODE_ENV=production node dist/server.js &
+          for i in $(seq 1 30); do curl -sf localhost:3000/ready && break; sleep 1; done
+      - name: Smoke test (signup email → public booking with .ics → exclusion constraint → invoice → erasure)
+        run: node scripts/smoke.mjs
+
+  docker:
+    name: Docker image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t slotwise:ci .
+      - name: Container boots and passes its health check
+        run: |
+          docker run -d --name sw -p 3000:3000 \
+            -e NODE_ENV=development -e DATABASE_URL=pglite://memory \
+            -e JWT_SECRET=ci-only-secret-ci-only-secret-ci-only-0 slotwise:ci
+          for i in $(seq 1 30); do curl -sf localhost:3000/ready && break; sleep 1; done
+          curl -sf localhost:3000/ready
+          curl -sf localhost:3000/docs/json | grep -q '"openapi":"3.1.0"'
