@@ -164,7 +164,7 @@ These features help a business meet its obligations; they do not make a deployme
 ## Testing
 
 ```bash
-npm test                 # 58 unit + API tests, no external services needed
+npm test                 # 59 unit + API tests, no external services needed
 npm run test:coverage
 npm run typecheck
 ```
@@ -180,6 +180,13 @@ All settings are environment variables, validated at start-up (the app refuses t
 ## Deploying
 
 Any platform that runs a Docker image and gives you PostgreSQL 14+ works (Render, Fly.io, Railway, a VPS with docker compose, Kubernetes). Required: `DATABASE_URL`, `JWT_SECRET` (32+ random characters), `APP_URL`, an email provider (`EMAIL_PROVIDER=smtp` or `resend`), and `TRUST_PROXY=true` behind a load balancer. Migrations run automatically on start-up; the first one enables the `btree_gist` extension, which managed databases (RDS, Cloud SQL, Supabase, Neon) allow. Reminders and other scheduled jobs run inside the server; if you scale to zero, run `node dist/jobs/jobs-cli.js` from cron instead.
+
+### Deploying to Render
+
+The repository includes a [`render.yaml`](render.yaml) Blueprint: in the Render dashboard choose **New → Blueprint**, connect this repository and apply it. It creates the web service from the Dockerfile and a PostgreSQL database in Frankfurt, generates `JWT_SECRET` for you, and points `DATABASE_URL` at the database. Links in emails use the service's public URL automatically (`RENDER_EXTERNAL_URL`).
+
+- Emails go to the service logs until you set `EMAIL_PROVIDER=resend` with `RESEND_API_KEY` (or `smtp` with `SMTP_*`).
+- On Render's free plan the service sleeps when idle (the first request takes about a minute), and a free database expires after 30 days. Render allows one free database per workspace.
 
 ## Project layout
 

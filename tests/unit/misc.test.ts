@@ -13,6 +13,14 @@ describe("config", () => {
   });
 });
 
+describe("config on Render", () => {
+  it("uses RENDER_EXTERNAL_URL for links unless APP_URL is set", () => {
+    const base = { JWT_SECRET: "x".repeat(32), RENDER_EXTERNAL_URL: "https://demo.onrender.com" };
+    expect(loadConfig(base).APP_URL).toBe("https://demo.onrender.com");
+    expect(loadConfig({ ...base, APP_URL: "https://bookings.example.com" }).APP_URL).toBe("https://bookings.example.com");
+  });
+});
+
 describe("crypto", () => {
   it("generates unique tokens and stores only their hash", () => {
     const a = randomToken();

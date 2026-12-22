@@ -1,27 +1,32 @@
-# Render Blueprint: one free web service. Create it from the Render dashboard with New > Blueprint.
-# DATABASE_URL can be any PostgreSQL link (for example Neon's). On start, scripts/render-start.mjs creates
-# this app's own "slotwise" database next to it, runs the migrations and loads the demo account.
+# Render Blueprint: Dashboard → New → Blueprint → pick this repo.
+# Creates the web service (from the Dockerfile) and a PostgreSQL database in Frankfurt.
 services:
   - type: web
     name: slotwise
-    runtime: node
+    runtime: docker
     plan: free
     region: frankfurt
-    buildCommand: npm ci --include=dev && npm run build
-    startCommand: node scripts/render-start.mjs
-    healthCheckPath: /health
+    healthCheckPath: /ready
     envVars:
-      - key: NODE_VERSION
-        value: "24"
       - key: NODE_ENV
         value: production
-      - key: TRUST_PROXY
-        value: "true"
-      - key: APP_URL
-        value: https://slotwise.onrender.com
+      - key: DATABASE_URL
+        fromDatabase:
+          name: slotwise-db
+          property: connectionString
       - key: JWT_SECRET
         generateValue: true
+      - key: TRUST_PROXY
+        value: "true"
+      # Emails are written to the service logs. To send real email, set EMAIL_PROVIDER=resend
+      # and RESEND_API_KEY (or EMAIL_PROVIDER=smtp + SMTP_*) in the Render dashboard.
       - key: EMAIL_PROVIDER
-        value: log # emails are written to the service log; set to resend and add RESEND_API_KEY to really send them
-      - key: DATABASE_URL
-        sync: false # a PostgreSQL link, e.g. Neon's connection string
+        value: log
+      - key: EMAIL_FROM
+        value: Slotwise <bookings@example.com>
+databases:
+  - name: slotwise-db
+    plan: free
+    region: frankfurt
+    databaseName: slotwise
+    user: slotwise

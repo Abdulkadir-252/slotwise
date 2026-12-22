@@ -45,7 +45,8 @@ const ConfigSchema = z
 export type Config = z.infer<typeof ConfigSchema>;
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): Config {
-  const parsed = ConfigSchema.safeParse(env);
+  // On Render, the public URL is provided automatically; an explicit APP_URL still wins.
+  const parsed = ConfigSchema.safeParse({ APP_URL: env.RENDER_EXTERNAL_URL, ...env });
   if (!parsed.success) {
     const details = parsed.error.issues.map((i) => `  - ${i.path.join(".")}: ${i.message}`).join("\n");
     throw new Error(`Invalid configuration:\n${details}`);
