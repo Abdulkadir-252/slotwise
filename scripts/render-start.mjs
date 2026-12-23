@@ -44,7 +44,7 @@ async function ensureDatabase(url, name) {
 if (process.argv[1]?.replace(/\\/g, "/").endsWith("scripts/render-start.mjs")) {
   const base = directUrl(process.env.DATABASE_URL);
   await ensureDatabase(base, APP_DATABASE);
-  const env = { ...process.env, DATABASE_URL: withDatabase(base, APP_DATABASE) };
+  const env = { DEMO_ACCOUNT: "true", ...process.env, DATABASE_URL: withDatabase(base, APP_DATABASE) };
   const run = (script) => execFileSync("npm", ["run", script], { stdio: "inherit", env, shell: process.platform === "win32" });
   run("migrate");
   run("seed");

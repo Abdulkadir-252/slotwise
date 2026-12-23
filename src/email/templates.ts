@@ -103,10 +103,10 @@ export function bookingConfirmedTemplate(p: BookingEmailData): RenderedEmail {
     subject,
     html: layout(
       subject,
-      `<p>Hi ${escapeHtml(p.customerName)},</p><p>Your appointment with <strong>${escapeHtml(p.orgName)}</strong> is confirmed. A calendar invite is attached.</p>${detailsTable(bookingRows(p))}${button(p.manageLink, "View or cancel booking")}`,
+      `<p>Hi ${escapeHtml(p.customerName)},</p><p>Your appointment with <strong>${escapeHtml(p.orgName)}</strong> is confirmed. A calendar invite is attached.</p>${detailsTable(bookingRows(p))}${button(p.manageLink, "View, move or cancel booking")}`,
       `You booked this appointment with ${p.orgName}. Keep this email: the link above lets you manage your booking.`,
     ),
-    text: `Hi ${p.customerName},\n\nYour appointment with ${p.orgName} is confirmed.\n\nService: ${p.serviceName}\nWith: ${p.staffName}\nWhen: ${p.when}\nPrice: ${p.price}\n\nView or cancel: ${p.manageLink}`,
+    text: `Hi ${p.customerName},\n\nYour appointment with ${p.orgName} is confirmed.\n\nService: ${p.serviceName}\nWith: ${p.staffName}\nWhen: ${p.when}\nPrice: ${p.price}\n\nView, move or cancel: ${p.manageLink}`,
   };
 }
 
@@ -114,11 +114,11 @@ export function bookingReminderTemplate(p: BookingEmailData): RenderedEmail {
   const subject = `Reminder: ${p.serviceName}, ${p.when}`;
   // Only a hash of the private manage link is stored, so reminders point back to the confirmation email.
   const hasLink = p.manageLink.includes("#manage=");
-  const manageHtml = hasLink ? button(p.manageLink, "Manage booking") : `<p>To cancel, use the link in your confirmation email.</p>`;
-  const manageText = hasLink ? `Manage: ${p.manageLink}` : "To cancel, use the link in your confirmation email.";
+  const manageHtml = hasLink ? button(p.manageLink, "Manage booking") : `<p>To move or cancel, use the link in your confirmation email.</p>`;
+  const manageText = hasLink ? `Manage: ${p.manageLink}` : "To move or cancel, use the link in your confirmation email.";
   return {
     subject,
-    html: layout(subject, `<p>Hi ${escapeHtml(p.customerName)},</p><p>This is a reminder of your upcoming appointment with <strong>${escapeHtml(p.orgName)}</strong>.</p>${detailsTable(bookingRows(p))}${manageHtml}`, `Can't make it? Please cancel so someone else can take the slot.`),
+    html: layout(subject, `<p>Hi ${escapeHtml(p.customerName)},</p><p>This is a reminder of your upcoming appointment with <strong>${escapeHtml(p.orgName)}</strong>.</p>${detailsTable(bookingRows(p))}${manageHtml}`, `Can't make it? Please move or cancel it so someone else can take the slot.`),
     text: `Hi ${p.customerName},\n\nReminder: ${p.serviceName} with ${p.staffName} at ${p.when}.\n\n${manageText}`,
   };
 }
@@ -130,6 +130,30 @@ export function bookingCancelledTemplate(p: BookingEmailData & { byCustomer: boo
     subject,
     html: layout(subject, `<p>Hi ${escapeHtml(p.customerName)},</p><p>${why}</p>${detailsTable(bookingRows(p).slice(0, 3))}`, `Questions? Reply to this email.`),
     text: `Hi ${p.customerName},\n\nYour appointment (${p.serviceName}, ${p.when}) has been cancelled.`,
+  };
+}
+
+export function bookingMovedTemplate(p: BookingEmailData & { previousWhen: string; byCustomer: boolean }): RenderedEmail {
+  const subject = `Booking moved: ${p.serviceName}, ${p.when}`;
+  const why = p.byCustomer ? "As requested, your appointment has been moved." : `${p.orgName} moved your appointment to a new time.`;
+  const hasLink = p.manageLink.includes("#manage=");
+  const manageHtml = hasLink ? button(p.manageLink, "View, move or cancel") : "<p>If the new time doesn't suit you, use the link in your confirmation email.</p>";
+  const manageText = hasLink ? `View, move or cancel: ${p.manageLink}` : "If the new time doesn't suit you, use the link in your confirmation email.";
+  const rows = bookingRows(p);
+  rows.splice(3, 0, ["Before", p.previousWhen]);
+  return {
+    subject,
+    html: layout(subject, `<p>Hi ${escapeHtml(p.customerName)},</p><p>${escapeHtml(why)} The attached invite updates your calendar.</p>${detailsTable(rows)}${manageHtml}`, "Questions? Reply to this email."),
+    text: `Hi ${p.customerName},\n\n${why}\n\nService: ${p.serviceName}\nWith: ${p.staffName}\nWhen: ${p.when}\nBefore: ${p.previousWhen}\n\n${manageText}`,
+  };
+}
+
+export function staffBookingMovedTemplate(p: BookingEmailData & { previousWhen: string }): RenderedEmail {
+  const subject = `Booking moved: ${p.customerName}, ${p.when}`;
+  return {
+    subject,
+    html: layout(subject, `<p>Hi ${escapeHtml(p.staffName)},</p><p>${escapeHtml(p.customerName)} moved their appointment.</p>${detailsTable([["Service", p.serviceName], ["When", p.when], ["Before", p.previousWhen]])}`, "You receive this because you are bookable on Slotwise."),
+    text: `${p.customerName} moved ${p.serviceName} from ${p.previousWhen} to ${p.when}`,
   };
 }
 

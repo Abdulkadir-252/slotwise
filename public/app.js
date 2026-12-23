@@ -25,7 +25,24 @@ function h(tag, attrs = {}, ...children) {
 const mount = (...nodes) => root.replaceChildren(...nodes);
 const fmt = (d) => new Date(d).toLocaleString();
 const badge = (text, cls = text) => h("span", { class: `badge ${cls}` }, text);
-const field = (label, input) => [h("label", {}, label), input];
+let fieldId = 0;
+/** A visible label tied to its input, so clicking it and screen readers both work. */
+const field = (label, input) => {
+  input.id ||= `f${++fieldId}`;
+  return [h("label", { for: input.id }, label), input];
+};
+/** Column headings; an empty one still gets a name for screen readers. */
+const headRow = (cols) => h("thead", {}, h("tr", {}, ...cols.map((c) => h("th", { scope: "col" }, c || h("span", { class: "sr" }, "Actions")))));
+/** On phones each row becomes a small card, so every cell carries its column name. */
+const labelCells = (cols, rows) => { for (const row of rows) [...row.children].forEach((td, i) => cols[i] && td.setAttribute("data-label", cols[i])); return rows; };
+/** Save rows as a spreadsheet file. Cells that start like a formula are quoted so Excel cannot run them. */
+function downloadCsv(filename, cols, rows) {
+  const cell = (v) => { let s = String(v ?? ""); if (/^[=+\-@\t\r]/.test(s) && !/^[+-]?[\d\s().-]+$/.test(s)) s = `'${s}`; return /[",\n\r]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s; };
+  const text = "\uFEFF" + [cols, ...rows].map((row) => row.map(cell).join(",")).join("\r\n");
+  const url = URL.createObjectURL(new Blob([text], { type: "text/csv;charset=utf-8" }));
+  h("a", { href: url, download: filename }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 const msg = (text, kind = "error") => h("div", { class: `msg ${kind}` }, text);
 const query = () => new URLSearchParams(location.hash.split("?")[1] || "");
 
@@ -93,18 +110,29 @@ function formHandler(fn) {
 
 // ───────── public (signed-out) screens ─────────
 function authCard(title, sub, form, links) {
-  return h("div", { class: "auth" }, h("div", { class: "card" }, h("div", { class: "logo" }, "Slot", h("span", {}, "wise")), h("h1", {}, title), h("p", { class: "sub" }, sub), form, links && h("div", { class: "links" }, ...links)));
+  return h("main", { class: "auth" }, h("div", { class: "card" }, h("div", { class: "logo" }, "Slot", h("span", {}, "wise")), h("h1", {}, title), h("p", { class: "sub" }, sub), form, links && h("div", { class: "links" }, ...links)));
 }
 
-function loginView() {
+let demoAccount; // undefined until asked, null when this server is not a demo
+const isDemo = () => Boolean(demoAccount && me?.email === demoAccount.email);
+async function loadDemo() {
+  if (demoAccount === undefined) demoAccount = await fetch("/demo-account").then((r) => r.json()).then((r) => r.demo ?? null).catch(() => null);
+}
+
+async function loginView() {
+  await loadDemo();
+  const signIn = async (v) => { accessToken = (await api("/auth/login", { method: "POST", body: v })).accessToken; await loadSession(); go("#/calendar"); };
+  const demo = demoAccount && h("form", { class: "demo-box", onsubmit: formHandler(() => signIn(demoAccount)) },
+    h("button", { type: "submit", class: "secondary full" }, "Try the demo"),
+    h("p", { class: "muted" }, "A sample physiotherapy clinic. No sign-up. ", h("a", { href: "/book.html#cankaya-physio" }, "See its booking page")));
   const form = h(
     "form",
-    { onsubmit: formHandler(async (v) => { accessToken = (await api("/auth/login", { method: "POST", body: v })).accessToken; await loadSession(); go("#/calendar"); }) },
+    { onsubmit: formHandler(signIn) },
     field("Email", h("input", { name: "email", type: "email", required: true, autocomplete: "username" })),
     field("Password", h("input", { name: "password", type: "password", required: true, autocomplete: "current-password" })),
     h("button", { type: "submit", class: "full" }, "Sign in"),
   );
-  mount(authCard("Welcome back", "Sign in to manage bookings and invoices.", form, [h("a", { href: "#/signup" }, "Create a business account"), h("a", { href: "#/forgot" }, "Forgot password?")]));
+  mount(authCard("Welcome back", "Sign in to manage bookings and invoices.", h("div", {}, form, demo), [h("a", { href: "#/signup" }, "Create a business account"), h("a", { href: "#/forgot" }, "Forgot password?")]));
 }
 
 function signupView() {
@@ -164,7 +192,9 @@ const minutesToTime = (m) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${S
 const timeToMinutes = (t) => { const [hh, mm] = t.split(":").map(Number); return hh * 60 + mm; };
 const isAdmin = () => me.role === "owner" || me.role === "admin";
 const table = (cols, rows, empty = "Nothing here yet.") =>
-  rows.length ? h("table", {}, h("thead", {}, h("tr", {}, ...cols.map((c) => h("th", {}, c)))), h("tbody", {}, ...rows)) : h("div", { class: "card muted" }, empty);
+  rows.length ? h("table", { class: "stack" }, headRow(cols), h("tbody", {}, ...labelCells(cols, rows))) : h("div", { class: "card muted" }, empty);
+/** A link that looks like a button. */
+const linkButton = (href, label, cls = "secondary small") => h("a", { href, class: `btn ${cls}` }, label);
 /** Turn a wall-clock time on a date in the org zone into an ISO instant (handles DST via a probe). */
 function zonedIso(date, time) {
   const guess = new Date(`${date}T${time}:00Z`);
@@ -176,13 +206,13 @@ function zonedIso(date, time) {
 
 // ───────── signed-in shell ─────────
 function shell(active, title, actions, ...content) {
-  const link = (hash, label, key) => h("a", { href: hash, class: active === key ? "active" : "" }, label);
+  const link = (hash, label, key) => h("a", { href: hash, class: active === key ? "active" : "", "aria-current": active === key && "page" }, label);
   return h(
     "div",
     { class: "shell" },
     h(
       "nav",
-      { class: "side" },
+      { class: "side", "aria-label": "Main" },
       h("div", { class: "logo" }, "Slot", h("span", {}, "wise")),
       link("#/calendar", "Calendar", "calendar"),
       link("#/new-booking", "New booking", "new"),
@@ -197,7 +227,7 @@ function shell(active, title, actions, ...content) {
       h("div", { class: "spacer" }),
       h("div", { class: "who" }, `${me.name} · ${me.role}`, h("br"), org.name, h("br"), h("a", { href: `/book.html#${org.slug}`, target: "_blank" }, "Booking page ↗"), h("br"), h("a", { href: "#/logout" }, "Sign out")),
     ),
-    h("main", { class: "main" }, h("div", { class: "top" }, h("h2", {}, title), actions || h("span")), ...content),
+    h("main", { class: "main" }, isDemo() && h("p", { class: "demo-note" }, "This is a shared demo. Try anything, but don't enter real personal details: other visitors see your changes."), h("div", { class: "top" }, h("h1", {}, title), actions || h("span")), ...content),
   );
 }
 
@@ -218,7 +248,7 @@ async function calendarView() {
     return h(
       "div",
       { class: `day${isToday ? " today" : ""}` },
-      h("div", { class: "day-head" }, dayOf(`${d}T12:00:00Z`)),
+      h("h2", { class: "day-head" }, dayOf(`${d}T12:00:00Z`)),
       ...items.map((b) =>
         h(
           "a",
@@ -236,11 +266,12 @@ async function calendarView() {
   const actions = h(
     "div",
     { class: "row filters" },
-    h("select", { onchange: (e) => go(`#/calendar?week=${start}${e.target.value ? `&staff=${e.target.value}` : ""}`) }, h("option", { value: "" }, "All staff"), ...team.data.filter((u) => u.isBookable).map((u) => h("option", { value: u.id, selected: u.id === staffFilter }, u.name))),
-    h("a", { href: nav(addDays(start, -7)) }, h("button", { class: "secondary small" }, "← Prev")),
-    h("a", { href: nav(mondayOf(isoDay(new Date()))) }, h("button", { class: "secondary small" }, "This week")),
-    h("a", { href: nav(addDays(start, 7)) }, h("button", { class: "secondary small" }, "Next →")),
-    h("a", { href: "#/new-booking" }, h("button", { class: "small" }, "+ New booking")),
+    h("select", { "aria-label": "Staff member", onchange: (e) => go(`#/calendar?week=${start}${e.target.value ? `&staff=${e.target.value}` : ""}`) }, h("option", { value: "" }, "All staff"), ...team.data.filter((u) => u.isBookable).map((u) => h("option", { value: u.id, selected: u.id === staffFilter }, u.name))),
+    linkButton(nav(addDays(start, -7)), "← Prev"),
+    linkButton(nav(mondayOf(isoDay(new Date()))), "This week"),
+    linkButton(nav(addDays(start, 7)), "Next →"),
+    data.data.length > 0 && h("button", { class: "secondary small", onclick: () => downloadCsv(`bookings-${start}.csv`, ["Date", "Start", "End", "Service", "Staff", "Customer", "Email", "Phone", "Status", `Price (${org.currency})`], data.data.map((b) => [isoDay(b.startsAt), timeOf(b.startsAt), timeOf(b.endsAt), b.service.name, b.staff.name, b.customer.name, b.customer.email, b.customer.phone, b.status, (b.priceCents / 100).toFixed(2)])) }, "Download CSV"),
+    linkButton("#/new-booking", "+ New booking", "small"),
   );
   const stats = h(
     "div",
@@ -252,8 +283,46 @@ async function calendarView() {
   mount(shell("calendar", `Week of ${dayOf(`${start}T12:00:00Z`)}`, actions, stats, h("div", { class: "week" }, ...cols)));
 }
 
+/** Pick another free time (or another person) for a confirmed booking. */
+function moveForm(b, team) {
+  const slot = h("select", { name: "startsAt", required: true });
+  const free = h("p", { class: "muted", role: "status", style: "margin:6px 0 0" });
+  const submit = h("button", { type: "submit", class: "small", style: "margin-top:12px" }, "Move booking");
+  const form = h("form", { class: "card" });
+  let asked = 0;
+  const load = async () => {
+    const mine = ++asked;
+    const v = new FormData(form);
+    submit.disabled = true;
+    if (!v.get("date")) return;
+    try {
+      const r = await api(`/slots?serviceId=${b.service.id}&date=${v.get("date")}&staffId=${v.get("staffId")}&excludeBookingId=${b.id}`);
+      if (mine !== asked) return; // a newer choice is loading
+      const times = r.data.filter((s) => new Date(s.start) > new Date() && !(v.get("staffId") === b.staff.id && new Date(s.start).getTime() === new Date(b.startsAt).getTime()));
+      slot.replaceChildren(...times.map((s) => h("option", { value: new Date(s.start).toISOString() }, timeOf(s.start))));
+      free.textContent = times.length ? `${times.length} free ${times.length === 1 ? "time" : "times"}. The customer gets an email with an updated invite.` : "No free times on this day. Try another date.";
+      submit.disabled = !times.length;
+    } catch (e) {
+      free.textContent = e.message;
+    }
+  };
+  const today = isoDay(new Date());
+  form.append(
+    h("h2", { class: "card-title" }, "Move to another time"),
+    h("div", { class: "cols3" },
+      h("div", {}, ...field("Date", h("input", { name: "date", type: "date", required: true, min: today, value: isoDay(b.startsAt) < today ? today : isoDay(b.startsAt), onchange: load }))),
+      h("div", {}, ...field("With", h("select", { name: "staffId", onchange: load }, ...team.filter((u) => (u.isBookable && u.isActive) || u.id === b.staff.id).map((u) => h("option", { value: u.id, selected: u.id === b.staff.id }, u.name))))),
+      h("div", {}, ...field("Free times", slot)),
+    ),
+    free, submit,
+  );
+  form.addEventListener("submit", formHandler(async (v) => { await api(`/bookings/${b.id}/move`, { method: "POST", body: { startsAt: v.startsAt, staffId: v.staffId } }); render(); }));
+  load();
+  return form;
+}
+
 async function bookingView(id) {
-  const b = await api(`/bookings/${id}`);
+  const [b, team] = await Promise.all([api(`/bookings/${id}`), api("/users")]);
   const out = h("div");
   const act = (label, fn, cls = "secondary") => h("button", { class: `${cls} small`, onclick: async () => { try { await fn(); render(); } catch (e) { out.replaceChildren(msg(e.message)); } } }, label);
   const notes = h("form", { onsubmit: formHandler(async (v, f) => { await api(`/bookings/${id}`, { method: "PATCH", body: { notes: v.notes || null } }); f.append(msg("Saved", "ok")); }) }, field("Internal notes", h("textarea", { name: "notes" }, b.notes || "")), h("button", { type: "submit", class: "small", style: "margin-top:10px" }, "Save notes"));
@@ -265,7 +334,7 @@ async function bookingView(id) {
       h(
         "div",
         { class: "grid2" },
-        h("div", { class: "card" }, notes, out),
+        h("div", { class: "stack-gap" }, b.status === "confirmed" && moveForm(b, team.data), h("div", { class: "card" }, notes, out)),
         h(
           "div",
           { class: "card" },
@@ -323,8 +392,8 @@ async function newBookingView() {
     ),
     status,
     h("label", { class: "check" }, h("input", { type: "checkbox", name: "outsideHours" }), "Outside working hours, at:"),
-    h("input", { name: "time", type: "time", value: "18:00", style: "max-width:160px" }),
-    h("h3", {}, "Customer"),
+    h("input", { name: "time", type: "time", "aria-label": "Time outside working hours", value: "18:00", style: "max-width:160px" }),
+    h("h2", { class: "card-title", style: "margin-top:20px" }, "Customer"),
     h("div", { class: "cols2" },
       h("div", {}, ...field("Name", h("input", { name: "name", required: true }))),
       h("div", {}, ...field("Email", h("input", { name: "email", type: "email", required: true }))),
@@ -341,8 +410,8 @@ async function newBookingView() {
 async function customersView() {
   const q = query().get("q") || "";
   const data = await api(`/customers?pageSize=100${q ? `&q=${encodeURIComponent(q)}` : ""}`);
-  const search = h("form", { class: "row filters", onsubmit: (e) => { e.preventDefault(); go(`#/customers?q=${encodeURIComponent(new FormData(e.target).get("q"))}`); } }, h("input", { name: "q", value: q, placeholder: "Search name or email" }), h("button", { class: "small" }, "Search"));
-  mount(shell("customers", "Customers", search, table(["Name", "Email", "Phone", "Customer since"], data.data.map((c) => h("tr", {}, h("td", {}, h("strong", {}, c.name)), h("td", {}, c.email), h("td", { class: "muted" }, c.phone || "—"), h("td", { class: "muted" }, fmt(c.createdAt)))), "No customers yet — they appear here after their first booking.")));
+  const search = h("form", { class: "row filters", onsubmit: (e) => { e.preventDefault(); go(`#/customers?q=${encodeURIComponent(new FormData(e.target).get("q"))}`); } }, h("input", { name: "q", type: "search", value: q, "aria-label": "Search customers", placeholder: "Search name or email" }), h("button", { class: "small" }, "Search"), data.data.length > 0 && h("button", { type: "button", class: "secondary small", onclick: () => downloadCsv("customers.csv", ["Name", "Email", "Phone", "Customer since"], data.data.map((c) => [c.name, c.email, c.phone, isoDay(c.createdAt)])) }, "Download CSV"));
+  mount(shell("customers", "Customers", search, table(["Name", "Email", "Phone", "Customer since"], data.data.map((c) => h("tr", {}, h("td", { class: "lead" }, h("strong", {}, c.name)), h("td", {}, c.email), h("td", { class: "muted" }, c.phone || "—"), h("td", { class: "muted" }, fmt(c.createdAt)))), "No customers yet — they appear here after their first booking.")));
 }
 
 async function servicesView() {
@@ -350,15 +419,15 @@ async function servicesView() {
   const add = isAdmin() && h(
     "form",
     { class: "card row", style: "margin-bottom:16px", onsubmit: formHandler(async (v) => { await api("/services", { method: "POST", body: { name: v.name, durationMinutes: Number(v.duration), bufferMinutes: Number(v.buffer), priceCents: Math.round(Number(v.price) * 100) } }); render(); }) },
-    h("input", { name: "name", placeholder: "Service name", required: true, style: "width:220px" }),
-    h("input", { name: "duration", type: "number", min: 5, max: 720, value: 60, title: "Duration (min)", style: "width:110px" }),
-    h("input", { name: "buffer", type: "number", min: 0, max: 240, value: 0, title: "Buffer after (min)", style: "width:110px" }),
-    h("input", { name: "price", type: "number", min: 0, step: "0.01", placeholder: `Price (${org.currency})`, required: true, style: "width:140px" }),
+    h("input", { name: "name", placeholder: "Service name", "aria-label": "Service name", required: true, style: "width:220px" }),
+    h("input", { name: "duration", type: "number", min: 5, max: 720, value: 60, "aria-label": "Duration in minutes", title: "Duration (min)", style: "width:110px" }),
+    h("input", { name: "buffer", type: "number", min: 0, max: 240, value: 0, "aria-label": "Buffer after, in minutes", title: "Buffer after (min)", style: "width:110px" }),
+    h("input", { name: "price", type: "number", min: 0, step: "0.01", placeholder: `Price (${org.currency})`, "aria-label": `Price in ${org.currency}`, required: true, style: "width:140px" }),
     h("button", { type: "submit" }, "Add service"),
   );
   const rows = data.data.map((s) =>
     h("tr", {},
-      h("td", {}, h("strong", {}, s.name), s.description && h("div", { class: "muted" }, s.description)),
+      h("td", { class: "lead" }, h("strong", {}, s.name), s.description && h("div", { class: "muted" }, s.description)),
       h("td", {}, `${s.durationMinutes} min`), h("td", { class: "muted" }, s.bufferMinutes ? `+${s.bufferMinutes} min` : "—"),
       h("td", {}, money(s.priceCents)),
       h("td", {}, s.isActive ? badge("active", "confirmed") : badge("retired", "cancelled")),
@@ -380,9 +449,9 @@ async function hoursView() {
       const r = byDay.get(i + 1);
       return h("div", { class: "hours-row" },
         h("label", { class: "check" }, h("input", { type: "checkbox", name: `on${i + 1}`, checked: !!r }), name),
-        h("input", { type: "time", name: `start${i + 1}`, value: r ? minutesToTime(r.startMinute) : "09:00" }),
+        h("input", { type: "time", "aria-label": `${name} from`, name: `start${i + 1}`, value: r ? minutesToTime(r.startMinute) : "09:00" }),
         h("span", { class: "muted" }, "to"),
-        h("input", { type: "time", name: `end${i + 1}`, value: r ? minutesToTime(r.endMinute) : "17:00" }),
+        h("input", { type: "time", "aria-label": `${name} until`, name: `end${i + 1}`, value: r ? minutesToTime(r.endMinute) : "17:00" }),
       );
     }),
     h("button", { type: "submit", style: "margin-top:14px" }, "Save hours"),
@@ -396,42 +465,47 @@ async function hoursView() {
   const offForm = h(
     "form",
     { class: "card", style: "max-width:560px;margin-top:16px", onsubmit: formHandler(async (v) => { await api("/time-off", { method: "POST", body: { staffId, startsAt: zonedIso(v.from, "00:00"), endsAt: zonedIso(addDays(v.to, 1), "00:00"), reason: v.reason || undefined } }); render(); }) },
-    h("h3", { style: "margin-top:0" }, "Time off"),
-    h("div", { class: "row" }, h("input", { type: "date", name: "from", required: true, style: "width:auto" }), h("span", { class: "muted" }, "to"), h("input", { type: "date", name: "to", required: true, style: "width:auto" }), h("input", { name: "reason", placeholder: "Reason (optional)", style: "width:180px" }), h("button", { type: "submit", class: "small" }, "Add")),
+    h("h2", { class: "card-title" }, "Time off"),
+    h("div", { class: "row" }, h("input", { type: "date", "aria-label": "First day off", name: "from", required: true, style: "width:auto" }), h("span", { class: "muted" }, "to"), h("input", { type: "date", "aria-label": "Last day off", name: "to", required: true, style: "width:auto" }), h("input", { name: "reason", "aria-label": "Reason", placeholder: "Reason (optional)", style: "width:180px" }), h("button", { type: "submit", class: "small" }, "Add")),
     ...timeOff.data.filter((t) => t.staffId === staffId).map((t) => h("div", { class: "row", style: "margin-top:10px" }, h("span", {}, `${dayOf(t.startsAt)} → ${dayOf(new Date(new Date(t.endsAt).getTime() - 1))}`), t.reason && h("span", { class: "muted" }, t.reason), h("button", { class: "secondary small", onclick: async (e) => { e.preventDefault(); await api(`/time-off/${t.id}`, { method: "DELETE" }); render(); } }, "Remove"))),
   );
-  const picker = isAdmin() && h("select", { onchange: (e) => go(`#/hours?staff=${e.target.value}`) }, ...team.data.filter((u) => u.isActive).map((u) => h("option", { value: u.id, selected: u.id === staffId }, u.name)));
+  const picker = isAdmin() && h("select", { "aria-label": "Staff member", onchange: (e) => go(`#/hours?staff=${e.target.value}`) }, ...team.data.filter((u) => u.isActive).map((u) => h("option", { value: u.id, selected: u.id === staffId }, u.name)));
   mount(shell("hours", "Working hours", picker, form, offForm));
 }
 
 // ───────── invoices ─────────
 async function invoicesView() {
   const status = query().get("status") || "";
+  const q = (query().get("q") || "").trim();
+  const here = (s, text) => { const p = new URLSearchParams(); if (s) p.set("status", s); if (text) p.set("q", text); return `#/invoices?${p}`; };
   const data = await api(`/invoices?pageSize=100${status ? `&status=${status}` : ""}`);
+  const shown = data.data.filter((i) => `${i.number || "draft"} ${i.customer.name} ${i.customer.email}`.toLocaleLowerCase("tr").includes(q.toLocaleLowerCase("tr")));
   const filters = h("div", { class: "row filters" },
-    h("select", { onchange: (e) => go(`#/invoices${e.target.value ? `?status=${e.target.value}` : ""}`) }, ...["", "draft", "issued", "paid", "void"].map((s) => h("option", { value: s, selected: s === status }, s || "All statuses"))),
-    h("a", { href: "#/invoices/new" }, h("button", { class: "small" }, "+ New invoice")),
+    h("input", { type: "search", value: q, "aria-label": "Search invoices", placeholder: "Number or customer", onchange: (e) => go(here(status, e.target.value)) }),
+    h("select", { "aria-label": "Status", onchange: (e) => go(here(e.target.value, q)) }, ...["", "draft", "issued", "paid", "void"].map((s) => h("option", { value: s, selected: s === status }, s || "All statuses"))),
+    shown.length > 0 && h("button", { class: "secondary small", onclick: () => downloadCsv("invoices.csv", ["Number", "Customer", "Email", "Issued", "Due", "Total", "Currency", "Status"], shown.map((i) => [i.number || "Draft", i.customer.name, i.customer.email, i.issueDate, i.dueDate, (i.totalCents / 100).toFixed(2), i.currency, i.status])) }, "Download CSV"),
+    linkButton("#/invoices/new", "+ New invoice", "small"),
   );
-  const rows = data.data.map((i) =>
+  const rows = shown.map((i) =>
     h("tr", { class: "click", onclick: () => go(`#/invoices/${i.id}`) },
-      h("td", {}, h("strong", {}, i.number || "Draft")), h("td", {}, i.customer.name, h("div", { class: "muted" }, i.customer.email)),
+      h("td", { class: "lead" }, h("a", { class: "row-link", href: `#/invoices/${i.id}` }, h("strong", {}, i.number || "Draft"))), h("td", {}, h("div", {}, i.customer.name, h("div", { class: "muted" }, i.customer.email))),
       h("td", { class: "muted" }, i.issueDate || "—"), h("td", { class: "muted" }, i.dueDate || "—"),
       h("td", { class: "num" }, money(i.totalCents, i.currency)), h("td", {}, badge(i.status)),
     ),
   );
   const outstanding = data.data.filter((i) => i.status === "issued").reduce((s, i) => s + i.totalCents, 0);
-  mount(shell("invoices", "Invoices", filters, h("div", { class: "stats" }, h("div", { class: "stat" }, h("div", { class: "stat-n" }, money(outstanding)), h("div", { class: "muted" }, "outstanding"))), table(["Number", "Customer", "Issued", "Due", "Total", "Status"], rows, "No invoices yet.")));
+  mount(shell("invoices", "Invoices", filters, h("div", { class: "stats" }, h("div", { class: "stat" }, h("div", { class: "stat-n" }, money(outstanding)), h("div", { class: "muted" }, "outstanding"))), table(["Number", "Customer", "Issued", "Due", "Total", "Status"], rows, q || status ? "No invoices match." : "No invoices yet.")));
 }
 
 function lineEditor(lines) {
   const box = h("div", { class: "lines" });
   const addLine = (l = { description: "", quantity: 1, unitPriceCents: 0 }) =>
     box.append(h("div", { class: "line" },
-      h("input", { name: "description", placeholder: "Description", value: l.description, required: true }),
-      h("input", { name: "quantity", type: "number", step: "0.001", min: "0.001", value: l.quantity, title: "Quantity" }),
-      h("input", { name: "unitPrice", type: "number", step: "0.01", min: "0", value: (l.unitPriceCents / 100).toFixed(2), title: `Unit price (${org.currency}, excl. VAT)` }),
-      h("input", { name: "vat", type: "number", step: "0.01", min: "0", max: "100", value: ((l.taxRateBps ?? org.taxRateBps) / 100).toString(), title: "VAT %" }),
-      h("button", { type: "button", class: "secondary small", onclick: (e) => e.target.closest(".line").remove() }, "✕"),
+      h("input", { name: "description", "aria-label": "Description", placeholder: "Description", value: l.description, required: true }),
+      h("input", { name: "quantity", type: "number", step: "0.001", min: "0.001", value: l.quantity, "aria-label": "Quantity", title: "Quantity" }),
+      h("input", { name: "unitPrice", type: "number", step: "0.01", min: "0", value: (l.unitPriceCents / 100).toFixed(2), "aria-label": "Unit price without VAT", title: `Unit price (${org.currency}, excl. VAT)` }),
+      h("input", { name: "vat", type: "number", step: "0.01", min: "0", max: "100", value: ((l.taxRateBps ?? org.taxRateBps) / 100).toString(), "aria-label": "VAT percent", title: "VAT %" }),
+      h("button", { type: "button", class: "secondary small", "aria-label": "Remove line", onclick: (e) => e.target.closest(".line").remove() }, "✕"),
     ));
   (lines.length ? lines : [undefined]).forEach((l) => addLine(l));
   const read = () => [...box.querySelectorAll(".line")].map((row) => {
@@ -445,7 +519,7 @@ function newInvoiceView() {
   const editor = lineEditor([]);
   const form = h("form", { class: "card", style: "max-width:820px", onsubmit: formHandler(async (v) => { const inv = await api("/invoices", { method: "POST", body: { customer: { name: v.name, email: v.email }, lines: editor.read(), notes: v.notes || undefined } }); go(`#/invoices/${inv.id}`); }) },
     h("div", { class: "cols2" }, h("div", {}, ...field("Customer name", h("input", { name: "name", required: true }))), h("div", {}, ...field("Customer email", h("input", { name: "email", type: "email", required: true })))),
-    h("label", {}, "Lines"), editor.el,
+    h("h2", { class: "card-title", style: "margin-top:16px" }, "Lines"), editor.el,
     ...field("Notes (printed on the invoice)", h("textarea", { name: "notes" })),
     h("button", { type: "submit", style: "margin-top:14px" }, "Save draft"),
   );
@@ -463,15 +537,16 @@ async function invoiceView(id) {
       h("div", { class: "inv-meta" }, h("div", { class: "inv-no" }, inv.number ? `Invoice ${inv.number}` : "Draft invoice"), badge(inv.status), inv.issueDate && h("div", { class: "muted" }, `Issued ${inv.issueDate} · Due ${inv.dueDate}`)),
     ),
     h("div", { class: "muted", style: "margin:18px 0 6px" }, "Bill to"), h("div", {}, h("strong", {}, inv.customer.name), h("br"), inv.customer.email),
-    h("table", { style: "margin-top:18px" },
-      h("thead", {}, h("tr", {}, ...["Description", "Qty", "Unit price", "VAT", "Net"].map((c) => h("th", {}, c)))),
-      h("tbody", {}, ...inv.lines.map((l) => h("tr", {}, h("td", {}, l.description), h("td", { class: "num" }, String(l.quantity)), h("td", { class: "num" }, m(l.unitPriceCents)), h("td", { class: "num" }, `${l.taxRateBps / 100}%`), h("td", { class: "num" }, m(l.netCents))))),
+    h("table", { class: "stack", style: "margin-top:18px" },
+      headRow(["Description", "Qty", "Unit price", "VAT", "Net"]),
+      h("tbody", {}, ...labelCells(["Description", "Qty", "Unit price", "VAT", "Net"], inv.lines.map((l) => h("tr", {}, h("td", { class: "lead" }, l.description), h("td", { class: "num" }, String(l.quantity)), h("td", { class: "num" }, m(l.unitPriceCents)), h("td", { class: "num" }, `${l.taxRateBps / 100}%`), h("td", { class: "num" }, m(l.netCents)))))),
     ),
     h("div", { class: "totals" }, h("span", {}, "Subtotal"), h("span", {}, m(inv.subtotalCents)), h("span", {}, "VAT"), h("span", {}, m(inv.taxCents)), h("strong", {}, "Total"), h("strong", {}, m(inv.totalCents))),
     inv.notes && h("p", { class: "muted" }, inv.notes),
     inv.paidAt && h("p", { class: "msg ok" }, `Paid ${fmt(inv.paidAt)}${inv.paymentReference ? ` · ref ${inv.paymentReference}` : ""}`),
   );
   const actions = h("div", { class: "row", style: "margin-top:14px" },
+    h("button", { class: "secondary small", onclick: () => window.print() }, "Print or save as PDF"),
     inv.status === "draft" && act("Issue & email", () => api(`/invoices/${id}/issue`, { method: "POST" })),
     inv.status === "issued" && act("Mark as paid", () => { const ref = prompt("Payment reference (optional)") || undefined; return api(`/invoices/${id}/mark-paid`, { method: "POST", body: { reference: ref } }); }),
     (inv.status === "draft" || inv.status === "issued") && act(inv.status === "draft" ? "Delete draft" : "Void invoice", async () => { if (!confirm(inv.status === "draft" ? "Delete this draft?" : "Void this invoice? Its number stays reserved.")) return; await api(`/invoices/${id}/void`, { method: "POST" }); if (inv.status === "draft") go("#/invoices"); }, "danger"),
@@ -485,13 +560,13 @@ async function teamView() {
   const invite = isAdmin() && h(
     "form",
     { class: "card row", style: "margin-bottom:16px", onsubmit: formHandler(async (v) => { await api("/users/invite", { method: "POST", body: v }); render(); }) },
-    h("input", { name: "email", type: "email", placeholder: "colleague@business.com", required: true, style: "width:280px" }),
-    h("select", { name: "role", style: "width:auto" }, h("option", { value: "staff" }, "Staff"), me.role === "owner" && h("option", { value: "admin" }, "Admin")),
+    h("input", { name: "email", type: "email", "aria-label": "Colleague's email", placeholder: "colleague@business.com", required: true, style: "width:280px" }),
+    h("select", { name: "role", "aria-label": "Role", style: "width:auto" }, h("option", { value: "staff" }, "Staff"), me.role === "owner" && h("option", { value: "admin" }, "Admin")),
     h("button", { type: "submit" }, "Send invite"),
   );
   const rows = users.data.map((u) =>
     h("tr", {},
-      h("td", {}, h("strong", {}, u.name), h("div", { class: "muted" }, u.email)),
+      h("td", { class: "lead" }, h("strong", {}, u.name), h("div", { class: "muted" }, u.email)),
       h("td", {}, badge(u.role)),
       h("td", {}, u.invitePending ? badge("invited", "pending") : u.isActive ? badge("active", "confirmed") : badge("deactivated", "cancelled")),
       h("td", {}, isAdmin() ? h("label", { class: "check" }, h("input", { type: "checkbox", checked: u.isBookable, onchange: async (e) => { await api(`/users/${u.id}`, { method: "PATCH", body: { isBookable: e.target.checked } }); } }), "takes bookings") : u.isBookable ? "yes" : "no"),
@@ -543,7 +618,7 @@ function settingsView() {
         f.append(msg("Saved", "ok"));
       }),
     },
-    h("h3", { style: "margin-top:0" }, "Business"),
+    h("h2", { class: "card-title" }, "Business"),
     ...field("Public booking page", h("input", { value: `${location.origin}/book.html#${org.slug}`, readonly: true })),
     h("div", { class: "cols2" },
       h("div", {}, ...field("Name", h("input", { name: "name", value: org.name, disabled: dis }))),
@@ -552,13 +627,13 @@ function settingsView() {
       h("div", {}, ...field("Tax ID / VKN", h("input", { name: "taxId", value: org.taxId || "", disabled: dis }))),
     ),
     ...field("Address", h("input", { name: "address", value: org.address || "", disabled: dis })),
-    h("h3", {}, "Booking rules"),
+    h("h2", { class: "card-title" }, "Booking rules"),
     h("div", { class: "cols3" },
       num("minNoticeMinutes", org.settings.minNoticeMinutes, 0, 10080, "Minimum notice (min)"),
       num("maxAdvanceDays", org.settings.maxAdvanceDays, 1, 365, "Book up to (days ahead)"),
       num("cancellationHours", org.settings.cancellationHours, 0, 720, "Online cancellation until (h before)"),
     ),
-    h("h3", {}, "Invoicing"),
+    h("h2", { class: "card-title", style: "margin-top:20px" }, "Invoicing"),
     h("div", { class: "cols3" },
       h("div", {}, ...field("Currency", h("input", { name: "currency", value: org.currency, maxlength: 3, disabled: dis }))),
       h("div", {}, ...field("Default VAT %", h("input", { name: "vat", type: "number", step: "0.01", min: 0, max: 100, value: org.taxRateBps / 100, disabled: dis }))),
@@ -569,7 +644,7 @@ function settingsView() {
     isAdmin() && h("button", { type: "submit", style: "margin-top:14px" }, "Save settings"),
   );
   const mine = h("div", { class: "card", style: "max-width:720px" },
-    h("h3", { style: "margin-top:0" }, "Your data"),
+    h("h2", { class: "card-title" }, "Your data"),
     h("p", { class: "muted" }, "Download a copy of everything Slotwise stores about you."),
     h("button", { class: "secondary", onclick: async () => { const res = await api("/me/export", { raw: true }); const blob = await res.blob(); const a = h("a", { href: URL.createObjectURL(blob), download: "slotwise-my-data.json" }); a.click(); } }, "Export my data"),
   );
@@ -599,7 +674,7 @@ async function render() {
   try {
     if (publicRoutes[path]) return await publicRoutes[path]();
     if (!accessToken && !(await refresh())) return go("#/login");
-    if (!me) await loadSession();
+    if (!me) await Promise.all([loadSession(), loadDemo()]);
     if (path === "#/logout") {
       await api("/auth/logout", { method: "POST" }).catch(() => {});
       accessToken = me = org = null;
@@ -611,7 +686,7 @@ async function render() {
     const views = { "#/calendar": calendarView, "#/new-booking": newBookingView, "#/customers": customersView, "#/services": servicesView, "#/hours": hoursView, "#/invoices": invoicesView, "#/team": teamView, "#/audit": auditView, "#/privacy": privacyView, "#/settings": settingsView };
     await (views[path] || calendarView)();
   } catch (err) {
-    mount(h("div", { class: "main" }, h("div", { class: "card" }, h("h3", {}, "Something went wrong"), h("p", {}, err.message), h("a", { href: "#/calendar" }, "Back to calendar"))));
+    mount(h("main", { class: "main" }, h("div", { class: "card" }, h("h1", {}, "Something went wrong"), h("p", {}, err.message), h("a", { href: "#/calendar" }, "Back to calendar"))));
   }
 }
 

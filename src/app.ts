@@ -20,6 +20,7 @@ import type { Config } from "./config.js";
 import { createDatabase, type Database, type Db } from "./db/client.js";
 import { processOutbox } from "./email/outbox.js";
 import { createEmailProvider, type EmailProvider } from "./email/providers.js";
+import { DEMO_LOGIN } from "./lib/demo.js";
 import { AppError } from "./lib/errors.js";
 import { accountRoutes } from "./modules/account/routes.js";
 import { authRoutes } from "./modules/auth/routes.js";
@@ -177,6 +178,7 @@ export async function buildApp(config: Config, opts: BuildOptions = {}): Promise
 
   // ───── routes ─────
   app.get("/health", { schema: { tags: ["health"], summary: "Liveness probe" } }, async () => ({ status: "ok" }));
+  app.get("/demo-account", { schema: { tags: ["health"], summary: "The shared demo sign-in, when this server is a public demo" } }, async () => ({ demo: config.DEMO_ACCOUNT ? DEMO_LOGIN : null }));
   app.get("/ready", { schema: { tags: ["health"], summary: "Readiness probe (checks the database)" } }, async (_req, reply) => {
     try {
       await database.db.execute(sql`select 1`);

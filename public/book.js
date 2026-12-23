@@ -18,8 +18,28 @@ function h(tag, attrs = {}, ...children) {
   }
   return el;
 }
-const mount = (...n) => root.replaceChildren(h("div", { class: "book-wrap" }, ...n, h("p", { class: "powered" }, "Powered by Slotwise")));
+const mount = (...n) => root.replaceChildren(h("main", { class: "book-wrap" }, ...n, h("p", { class: "powered" }, "Powered by Slotwise")));
 const msg = (text, kind = "error") => h("div", { class: `msg ${kind}` }, text);
+
+let fieldId = 0;
+const field = (label, input) => { input.id = `f${++fieldId}`; return [h("label", { for: input.id }, label), input]; };
+
+/** "Add to calendar" for Google, and a file for Apple Calendar and Outlook. */
+function calendarLinks({ title, location, start, end }) {
+  const stamp = (d) => new Date(d).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
+  const google = `https://calendar.google.com/calendar/render?${new URLSearchParams({ action: "TEMPLATE", text: title, dates: `${stamp(start)}/${stamp(end)}`, ...(location ? { location } : {}) })}`;
+  const esc = (s) => s.replace(/([\\;,])/g, "\\$1").replace(/\r?\n/g, "\\n");
+  const save = () => {
+    const ics = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Slotwise//Booking//EN", "BEGIN:VEVENT", `UID:${crypto.randomUUID()}@slotwise`, `DTSTAMP:${stamp(new Date())}`, `DTSTART:${stamp(start)}`, `DTEND:${stamp(end)}`, `SUMMARY:${esc(title)}`, location && `LOCATION:${esc(location)}`, "END:VEVENT", "END:VCALENDAR"].filter(Boolean).join("\r\n");
+    const url = URL.createObjectURL(new Blob([ics], { type: "text/calendar" }));
+    h("a", { href: url, download: "appointment.ics" }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+  return [h("a", { class: "btn secondary small", href: google, target: "_blank", rel: "noopener" }, "Add to Google Calendar"), h("button", { type: "button", class: "secondary small", onclick: save }, "Apple or Outlook")];
+}
+
+/** A strip of the next days, starting at `from`. */
+const dayStrip = (days, chosen, pick) => h("div", { class: "days", role: "group", "aria-label": "Day" }, ...days.map((d) => h("button", { type: "button", class: d === chosen ? "day-btn on" : "day-btn", "aria-pressed": d === chosen ? "true" : "false", onclick: () => pick(d) }, dayLabel(d))));
 
 async function call(path, opts = {}) {
   const res = await fetch(API + path, { ...opts, headers: opts.body ? { "content-type": "application/json" } : {} });
@@ -58,8 +78,8 @@ function servicesStep() {
 async function timeStep() {
   const days = Array.from({ length: 14 }, (_, i) => addDays(todayIso(), i));
   const slotsBox = h("div", { class: "slots" }, h("p", { class: "muted" }, "Loading times…"));
-  const staffSel = biz.staff.length > 1 && h("select", { onchange: (e) => { state.staffId = e.target.value; load(); } }, h("option", { value: "" }, "Anyone available"), ...biz.staff.map((s) => h("option", { value: s.id, selected: s.id === state.staffId }, s.name)));
-  const dayBar = h("div", { class: "days" }, ...days.map((d) => h("button", { class: d === state.date ? "day-btn on" : "day-btn", onclick: () => { state.date = d; timeStep(); } }, dayLabel(d))));
+  const staffSel = biz.staff.length > 1 && h("select", { "aria-label": "Who with", onchange: (e) => { state.staffId = e.target.value; load(); } }, h("option", { value: "" }, "Anyone available"), ...biz.staff.map((s) => h("option", { value: s.id, selected: s.id === state.staffId }, s.name)));
+  const dayBar = dayStrip(days, state.date, (d) => { state.date = d; timeStep(); });
   mount(header(1), h("div", { class: "card" },
     h("button", { class: "link", onclick: servicesStep }, "← Services"),
     h("h2", {}, `${state.service.name} · ${state.service.durationMinutes} min · ${money(state.service.priceCents)}`),
@@ -82,10 +102,10 @@ function detailsStep() {
   form.append(
     h("button", { type: "button", class: "link", onclick: timeStep }, "← Times"),
     h("h2", {}, `${state.service.name}, ${dayLabel(state.date)} at ${time(state.slot.start)}`),
-    h("label", {}, "Your name"), h("input", { name: "name", required: true, autocomplete: "name" }),
-    h("label", {}, "Email"), h("input", { name: "email", type: "email", required: true, autocomplete: "email" }),
-    h("label", {}, "Phone (optional)"), h("input", { name: "phone", autocomplete: "tel" }),
-    h("label", {}, "Anything we should know? (optional)"), h("textarea", { name: "notes", maxlength: 500 }),
+    ...field("Your name", h("input", { name: "name", required: true, autocomplete: "name" })),
+    ...field("Email", h("input", { name: "email", type: "email", required: true, autocomplete: "email" })),
+    ...field("Phone (optional)", h("input", { name: "phone", type: "tel", autocomplete: "tel" })),
+    ...field("Anything we should know? (optional)", h("textarea", { name: "notes", maxlength: 500 })),
     // Honeypot for bots: hidden from people and screen readers.
     h("input", { name: "website", tabindex: "-1", autocomplete: "off", "aria-hidden": "true", class: "hp" }),
     h("label", { class: "check" }, h("input", { type: "checkbox", name: "consent", required: true }), `I agree that ${biz.name} stores my details to manage this booking. You can ask for a copy or deletion at any time.`),
@@ -102,7 +122,8 @@ function detailsStep() {
         method: "POST",
         body: JSON.stringify({ serviceId: state.service.id, staffId: state.slot.staffIds.length === 1 || state.staffId ? state.staffId || state.slot.staffIds[0] : undefined, startsAt: state.slot.start, name: v.name, email: v.email, phone: v.phone || undefined, notes: v.notes || undefined, website: v.website || undefined, consent: v.consent === "on" }),
       });
-      mount(header(3), h("div", { class: "card done" }, h("div", { class: "tick" }, "✓"), h("h2", {}, "You're booked"), h("p", {}, r.when), h("p", { class: "muted" }, r.message)));
+      mount(header(3), h("div", { class: "card done" }, h("div", { class: "tick" }, "✓"), h("h2", {}, "You're booked"), h("p", {}, r.when), h("p", { class: "muted" }, r.message),
+        h("div", { class: "done-actions" }, ...calendarLinks({ title: `${state.service.name}, ${biz.name}`, location: biz.address, start: r.startsAt, end: new Date(new Date(r.startsAt).getTime() + state.service.durationMinutes * 60_000) }))));
     } catch (err) {
       form.append(msg(err.message));
       btn.disabled = false;
@@ -112,19 +133,45 @@ function detailsStep() {
 }
 
 async function manageView(token) {
+  function moveView(b) {
+    const zone = { timeZone: b.timezone };
+    const today = new Intl.DateTimeFormat("en-CA", { ...zone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+    const days = Array.from({ length: 14 }, (_, i) => addDays(today, i));
+    const at = (d) => new Intl.DateTimeFormat("en-GB", { ...zone, hour: "2-digit", minute: "2-digit" }).format(new Date(d));
+    const show = async (day) => {
+      const box = h("div", { class: "slots", role: "group", "aria-label": "Free times" }, h("p", { class: "muted" }, "Loading times…"));
+      const note = h("div");
+      mount(h("div", { class: "book-head" }, h("h1", {}, "Move your booking")), h("div", { class: "card" },
+        h("button", { class: "link", onclick: () => render(b) }, "← Keep my time"),
+        h("p", {}, `${b.service} with ${b.staff}, now ${b.when}`),
+        dayStrip(days, day, show), box, note,
+        h("p", { class: "muted" }, `Times shown in ${b.timezone}.`)));
+      const confirmMove = (s) => note.replaceChildren(h("p", {}, "Move to ", h("strong", {}, `${dayLabel(day)}, ${at(s.start)}`), "?"), h("button", { onclick: async (e) => {
+        e.target.disabled = true;
+        try { render(await call(`/bookings/${token}/move`, { method: "POST", body: JSON.stringify({ startsAt: s.start }) }), msg("Your booking is moved. We've emailed you an updated invite.", "ok")); }
+        catch (err) { note.replaceChildren(msg(err.message)); }
+      } }, "Move booking"));
+      try {
+        const { slots } = await call(`/bookings/${token}/availability?date=${day}`);
+        box.replaceChildren(...(slots.length ? slots.map((s) => h("button", { class: "slot", onclick: () => confirmMove(s) }, at(s.start))) : [h("p", { class: "muted" }, "No free times on this day. Try another date.")]));
+      } catch (err) { box.replaceChildren(msg(err.message)); }
+    };
+    show(days[1]);
+  }
   const render = (b, note) =>
     mount(h("div", { class: "book-head" }, h("h1", {}, b.business)), h("div", { class: "card" },
       h("h2", {}, `${b.service} with ${b.staff}`),
       h("p", {}, b.when),
       h("p", {}, h("span", { class: `badge ${b.status}` }, b.status)),
       note,
-      b.canCancel && h("button", { class: "danger", onclick: async (e) => { e.target.disabled = true; try { render(await call(`/bookings/${token}/cancel`, { method: "POST" }), msg("Your booking is cancelled. We've emailed you a confirmation.", "ok")); } catch (err) { render(b, msg(err.message)); } } }, "Cancel booking"),
-      !b.canCancel && b.status === "confirmed" && h("p", { class: "muted" }, `Online cancellation closed ${new Date(b.cancelDeadline).toLocaleString()}. Please contact ${b.business}.`),
+      b.status === "confirmed" && h("div", { class: "manage-actions" }, ...calendarLinks({ title: `${b.service}, ${b.business}`, start: b.startsAt, end: b.endsAt })),
+      b.canCancel && h("div", { class: "manage-actions" }, h("button", { onclick: () => moveView(b) }, "Move booking"), h("button", { class: "danger", onclick: async (e) => { if (!confirm("Cancel this booking?")) return; e.target.disabled = true; try { render(await call(`/bookings/${token}/cancel`, { method: "POST" }), msg("Your booking is cancelled. We've emailed you a confirmation.", "ok")); } catch (err) { render(b, msg(err.message)); } } }, "Cancel booking")),
+      !b.canCancel && b.status === "confirmed" && h("p", { class: "muted" }, `Online changes closed ${new Date(b.cancelDeadline).toLocaleString()}. Please contact ${b.business}.`),
     ));
   try {
     render(await call(`/bookings/${token}`));
   } catch (e) {
-    mount(h("div", { class: "card" }, h("h2", {}, "Booking not found"), h("p", { class: "muted" }, "This link is invalid or the booking was removed.")));
+    mount(h("div", { class: "card" }, h("h1", {}, "Booking not found"), h("p", { class: "muted" }, "This link is invalid or the booking was removed.")));
   }
 }
 
@@ -132,13 +179,13 @@ async function start() {
   const hash = location.hash.slice(1);
   if (hash.startsWith("manage=")) return manageView(hash.slice("manage=".length));
   slug = hash;
-  if (!/^[a-z0-9-]{1,60}$/.test(slug)) return mount(h("div", { class: "card" }, h("h2", {}, "Business not found"), h("p", { class: "muted" }, "Check the booking link you were given.")));
+  if (!/^[a-z0-9-]{1,60}$/.test(slug)) return mount(h("div", { class: "card" }, h("h1", {}, "Business not found"), h("p", { class: "muted" }, "Check the booking link you were given.")));
   try {
     biz = await call(`/${slug}`);
     document.title = `Book with ${biz.name}`;
     servicesStep();
   } catch (e) {
-    mount(h("div", { class: "card" }, h("h2", {}, "Business not found"), h("p", { class: "muted" }, e.message)));
+    mount(h("div", { class: "card" }, h("h1", {}, "Business not found"), h("p", { class: "muted" }, e.message)));
   }
 }
 window.addEventListener("hashchange", start);

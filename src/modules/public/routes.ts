@@ -7,7 +7,7 @@ import { hashToken } from "../../lib/crypto.js";
 import { conflict, notFound } from "../../lib/errors.js";
 import { ErrorResponse } from "../common.js";
 import { formatWhen } from "../availability/slots.js";
-import { cancelBooking, createBooking, findSlots } from "../bookings/service.js";
+import { cancelBooking, createBooking, findSlots, moveBooking } from "../bookings/service.js";
 
 const Slug = z.object({ slug: z.string().regex(/^[a-z0-9-]{1,60}$/) });
 const Token = z.object({ token: z.string().regex(/^[A-Za-z0-9_-]{20,100}$/) });
@@ -132,13 +132,17 @@ export async function publicRoutes(app: FastifyInstance) {
     staff: z.string(),
     when: z.string(),
     status: z.string(),
+    timezone: z.string(),
+    startsAt: z.date(),
+    endsAt: z.date(),
+    /** Customers may move or cancel online until the cancellation deadline. */
     canCancel: z.boolean(),
     cancelDeadline: z.date(),
   });
 
   async function loadByToken(token: string) {
     const [row] = await db
-      .select({ b: bookings, org: organizations, service: services.name, staff: users.name, erased: customers.erasedAt })
+      .select({ b: bookings, org: organizations, fullService: services, service: services.name, staff: users.name, erased: customers.erasedAt })
       .from(bookings)
       .innerJoin(organizations, eq(organizations.id, bookings.orgId))
       .innerJoin(services, eq(services.id, bookings.serviceId))
@@ -150,12 +154,29 @@ export async function publicRoutes(app: FastifyInstance) {
     return { ...row, deadline, canCancel: row.b.status === "confirmed" && Date.now() < deadline.getTime() };
   }
 
+  type Managed = Awaited<ReturnType<typeof loadByToken>>;
+  const toManageDto = (x: Managed): z.infer<typeof ManageDto> => ({
+    business: x.org.name,
+    service: x.service,
+    staff: x.staff,
+    when: formatWhen(x.b.startsAt, x.org.timezone),
+    status: x.b.status,
+    timezone: x.org.timezone,
+    startsAt: x.b.startsAt,
+    endsAt: x.b.endsAt,
+    canCancel: x.canCancel,
+    cancelDeadline: x.deadline,
+  });
+  function assertCanChange(x: Managed) {
+    if (x.canCancel) return;
+    throw conflict(x.b.status !== "confirmed" ? `This booking is ${x.b.status}` : `Online changes close ${x.org.settings.cancellationHours} hours before the appointment. Please contact ${x.org.name}.`);
+  }
+
   r.get(
     "/bookings/:token",
     { config: { rateLimit: { max: 30, timeWindow: "1 minute" } }, schema: { tags: ["public"], summary: "View a booking from the private link in the confirmation email", params: Token, response: { 200: ManageDto, 404: ErrorResponse } } },
     async (req) => {
-      const x = await loadByToken(req.params.token);
-      return { business: x.org.name, service: x.service, staff: x.staff, when: formatWhen(x.b.startsAt, x.org.timezone), status: x.b.status, canCancel: x.canCancel, cancelDeadline: x.deadline };
+      return toManageDto(await loadByToken(req.params.token));
     },
   );
 
@@ -164,9 +185,37 @@ export async function publicRoutes(app: FastifyInstance) {
     { config: { rateLimit: { max: 10, timeWindow: "1 minute" } }, schema: { tags: ["public"], summary: "Cancel a booking from the private link (until the cancellation deadline)", params: Token, response: { 200: ManageDto, 404: ErrorResponse, 409: ErrorResponse } } },
     async (req) => {
       const x = await loadByToken(req.params.token);
-      if (!x.canCancel) throw conflict(x.b.status !== "confirmed" ? `This booking is ${x.b.status}` : `Online cancellation closes ${x.org.settings.cancellationHours} hours before the appointment. Please contact ${x.org.name}.`);
+      assertCanChange(x);
       await cancelBooking(db, cfg, { org: x.org, bookingId: x.b.id, byCustomer: true, notify: true, ip: req.ip });
-      return { business: x.org.name, service: x.service, staff: x.staff, when: formatWhen(x.b.startsAt, x.org.timezone), status: "cancelled", canCancel: false, cancelDeadline: x.deadline };
+      return toManageDto(await loadByToken(req.params.token));
+    },
+  );
+
+  r.get(
+    "/bookings/:token/availability",
+    {
+      config: { rateLimit: { max: 60, timeWindow: "1 minute" } },
+      schema: { tags: ["public"], summary: "Free times to move a booking to, with the same staff member", params: Token, querystring: z.object({ date: z.iso.date() }), response: { 200: z.object({ slots: z.array(z.object({ start: z.date() })) }), 404: ErrorResponse } },
+    },
+    async (req) => {
+      const x = await loadByToken(req.params.token);
+      const asBooked = { ...x.fullService, durationMinutes: (x.b.endsAt.getTime() - x.b.startsAt.getTime()) / 60_000, bufferMinutes: (x.b.blockedUntil.getTime() - x.b.endsAt.getTime()) / 60_000 };
+      const slots = await findSlots(db, x.org, asBooked, req.query.date, { staffId: x.b.staffId, excludeBookingId: x.b.id });
+      return { slots: slots.filter((s) => s.start.getTime() !== x.b.startsAt.getTime()).map((s) => ({ start: s.start })) };
+    },
+  );
+
+  r.post(
+    "/bookings/:token/move",
+    {
+      config: { rateLimit: { max: 10, timeWindow: "1 minute" } },
+      schema: { tags: ["public"], summary: "Move a booking from the private link (until the cancellation deadline)", params: Token, body: z.object({ startsAt: z.coerce.date() }), response: { 200: ManageDto, 400: ErrorResponse, 404: ErrorResponse, 409: ErrorResponse } },
+    },
+    async (req) => {
+      const x = await loadByToken(req.params.token);
+      assertCanChange(x);
+      await moveBooking(db, cfg, { org: x.org, bookingId: x.b.id, startsAt: req.body.startsAt, byCustomer: true, enforceAvailability: true, notify: true, manageToken: req.params.token, ip: req.ip });
+      return toManageDto(await loadByToken(req.params.token));
     },
   );
 }

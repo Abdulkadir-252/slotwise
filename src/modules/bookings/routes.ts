@@ -8,7 +8,7 @@ import { conflict, notFound } from "../../lib/errors.js";
 import { localDate } from "../availability/slots.js";
 import { ErrorResponse, IdParams, Pagination, PageMeta, bearer } from "../common.js";
 import { createDraft } from "../invoices/service.js";
-import { cancelBooking, createBooking, findSlots } from "./service.js";
+import { cancelBooking, createBooking, findSlots, moveBooking } from "./service.js";
 
 const Status = z.enum(["confirmed", "cancelled", "completed", "no_show"]);
 
@@ -89,7 +89,7 @@ export async function bookingRoutes(app: FastifyInstance) {
         tags: ["bookings"],
         summary: "Free start times for a service on a date (ignores online-booking notice limits)",
         security: bearer,
-        querystring: z.object({ serviceId: z.uuid(), date: z.iso.date(), staffId: z.uuid().optional() }),
+        querystring: z.object({ serviceId: z.uuid(), date: z.iso.date(), staffId: z.uuid().optional(), excludeBookingId: z.uuid().optional() }),
         response: { 200: z.object({ data: z.array(z.object({ start: z.date(), end: z.date(), staffIds: z.array(z.uuid()) })) }) },
       },
     },
@@ -97,7 +97,7 @@ export async function bookingRoutes(app: FastifyInstance) {
       const org = await loadOrg(req.auth.orgId);
       const [service] = await db.select().from(services).where(and(eq(services.id, req.query.serviceId), eq(services.orgId, org.id)));
       if (!service) throw notFound("Service");
-      return { data: await findSlots(db, org, service, req.query.date, { staffId: req.query.staffId, ignoreBookingRules: true }) };
+      return { data: await findSlots(db, org, service, req.query.date, { staffId: req.query.staffId, excludeBookingId: req.query.excludeBookingId, ignoreBookingRules: true }) };
     },
   );
 
@@ -166,6 +166,26 @@ export async function bookingRoutes(app: FastifyInstance) {
       const org = await loadOrg(req.auth.orgId);
       await loadBooking(org.id, req.params.id);
       await cancelBooking(db, cfg, { org, bookingId: req.params.id, byCustomer: false, notify: req.body.notifyCustomer, actorUserId: req.auth.id, ip: req.ip, reason: req.body.reason });
+      return toDto(await loadBooking(org.id, req.params.id));
+    },
+  );
+
+  r.post(
+    "/bookings/:id/move",
+    {
+      schema: {
+        tags: ["bookings"],
+        summary: "Move a booking to a new time or staff member and (optionally) email the customer an updated invite",
+        security: bearer,
+        params: IdParams,
+        body: z.object({ startsAt: z.coerce.date(), staffId: z.uuid().optional(), outsideHours: z.boolean().default(false), notifyCustomer: z.boolean().default(true) }),
+        response: { 200: BookingDto, 400: ErrorResponse, 404: ErrorResponse, 409: ErrorResponse },
+      },
+    },
+    async (req) => {
+      const org = await loadOrg(req.auth.orgId);
+      const { startsAt, staffId, outsideHours, notifyCustomer } = req.body;
+      await moveBooking(db, cfg, { org, bookingId: req.params.id, startsAt, staffId, byCustomer: false, enforceAvailability: !outsideHours, notify: notifyCustomer, actorUserId: req.auth.id, ip: req.ip });
       return toDto(await loadBooking(org.id, req.params.id));
     },
   );

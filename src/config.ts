@@ -19,6 +19,8 @@ const ConfigSchema = z
     REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().positive().default(14),
     CORS_ORIGINS: z.string().default(""),
     TRUST_PROXY: bool.default(false),
+    /** Shows a one-click demo sign-in. Only for public demo sites: scripts/seed.ts creates the account. */
+    DEMO_ACCOUNT: bool.default(false),
     RATE_LIMIT_MAX: z.coerce.number().int().positive().default(300),
 
     EMAIL_PROVIDER: z.enum(["log", "smtp", "resend", "memory"]).default("log"),

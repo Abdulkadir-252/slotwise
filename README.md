@@ -7,7 +7,9 @@
 ![Node](https://img.shields.io/badge/node-%E2%89%A522-339933)
 ![OpenAPI 3.1](https://img.shields.io/badge/OpenAPI-3.1-6BA539)
 
-A physiotherapist, salon or consultancy shares a link such as `/book.html#cankaya-physio`. Customers pick a service and a free time; they get a confirmation email with a calendar invite and a private link to cancel. Staff see the week in a calendar, add walk-ins, record no-shows, and turn an appointment into an invoice that is numbered, emailed and chased automatically when it becomes overdue.
+**Live demo:** https://slotwise-vyxz.onrender.com (choose "Try the demo"; free hosting, so the first visit after a quiet spell takes about a minute)
+
+A physiotherapist, salon or consultancy shares a link such as `/book.html#cankaya-physio`. Customers pick a service and a free time; they get a confirmation email with a calendar invite and a private link to move or cancel it. Staff see the week in a calendar, add walk-ins, record no-shows, and turn an appointment into an invoice that is numbered, emailed and chased automatically when it becomes overdue.
 
 ![Calendar](docs/screenshots/calendar.png)
 
@@ -22,9 +24,9 @@ A physiotherapist, salon or consultancy shares a link such as `/book.html#cankay
 | **Public booking page** | Service picker, 14-day date strip, free times in the business's time zone, consent checkbox, spam honeypot, per-IP rate limits. No account needed for customers |
 | **Availability engine** | Weekly working hours per staff member, time off, buffer time after each appointment, minimum notice, maximum days ahead, "anyone available" across staff. Time-zone and **DST-correct** (built on Luxon; tested on the Europe/London clock change) |
 | **No double-booking** | Two layers: the slot check, and a PostgreSQL **exclusion constraint** (`btree_gist`, `tstzrange && …`) so even simultaneous requests can never overlap for the same staff member. Tested with concurrent requests |
-| **Customer self-service** | Confirmation email with an `.ics` invite (RFC 5545, works with Google, Outlook and Apple calendars), a private manage link (stored only as a hash), cancellation until a configurable deadline, and a cancellation email that removes the event from the customer's calendar |
-| **Staff calendar** | Week view per staff member, booked revenue, walk-ins and bookings outside working hours (still overlap-checked), completed / no-show outcomes, internal notes, customer list with search |
-| **Invoicing** | Drafts with multiple lines and per-line VAT; money held as integer minor units and VAT as basis points, so rounding is exact. Issuing assigns a **gap-free, per-organisation number** (`CPM-2026-0001`) under a row lock and freezes the billing details; issued invoices are immutable and can only be paid or voided. Invoice, receipt and overdue-reminder emails |
+| **Customer self-service** | Confirmation email with an `.ics` invite (RFC 5545, works with Google, Outlook and Apple calendars), a private manage link (stored only as a hash), moving or cancelling until a configurable deadline. Moving updates the same event in the customer's calendar, and cancelling removes it. "Add to Google Calendar" and an `.ics` download after booking |
+| **Staff calendar** | Week view per staff member, booked revenue, walk-ins and bookings outside working hours (still overlap-checked), moving a booking to another free time or colleague, completed / no-show outcomes, internal notes, customer list with search, CSV downloads |
+| **Invoicing** | Drafts with multiple lines and per-line VAT; money held as integer minor units and VAT as basis points, so rounding is exact. Issuing assigns a **gap-free, per-organisation number** (`CPM-2026-0001`) under a row lock and freezes the billing details; issued invoices are immutable and can only be paid or voided. Invoice, receipt and overdue-reminder emails. Search, CSV download and a print layout for paper or PDF |
 | **Scheduled jobs** | Appointment reminders a day ahead (each claimed atomically, so it is sent once even with several instances), weekly overdue-invoice chasers, retention purges. Run in-process on an interval or from cron (`npm run jobs`) |
 | **Email** | Transactional **outbox** with retries and exponential backoff, attachments, pluggable providers: **SMTP** (Mailpit locally, or SES/Postmark/Mailgun), **Resend**, or console logging |
 | **Auth & RBAC** | Argon2id passwords, short-lived JWT access tokens, rotating refresh tokens in an httpOnly cookie with **reuse detection**, email verification, invitations, account lockout. Roles: `owner`, `admin` (services, invoices, settings, audit) and `staff` (calendar, own hours) |
@@ -115,14 +117,14 @@ All endpoints are under `/api/v1`. Authenticate with `Authorization: Bearer <acc
 | `GET /services` · `POST /services` · `PATCH /services/:id` | staff / admin | Services with duration, buffer and price |
 | `GET/PUT /staff/:id/hours` · `GET/POST /time-off` · `DELETE /time-off/:id` | staff (own) / admin | Availability |
 | `GET /slots` | staff | Free times for a service, date and staff member |
-| `GET/POST /bookings` · `GET/PATCH /bookings/:id` · `POST /bookings/:id/cancel` | staff | Calendar, walk-ins, outcomes, cancellation |
+| `GET/POST /bookings` · `GET/PATCH /bookings/:id` · `POST /bookings/:id/move` · `/cancel` | staff | Calendar, walk-ins, outcomes, moving, cancellation |
 | `POST /bookings/:id/invoice` | admin | Draft invoice from an appointment |
 | `GET /customers` | staff | Customer list and search |
 | `GET/POST /invoices` · `GET/PATCH /invoices/:id` · `POST /invoices/:id/issue` · `/mark-paid` · `/void` | admin | Invoicing |
 | `GET /audit` | admin | Audit log with filters |
 | `POST /privacy/customers/export` · `/erase` | admin | Customer data-subject requests |
 | `GET /public/:slug` · `GET /public/:slug/availability` · `POST /public/:slug/bookings` | public | Booking page |
-| `GET /public/bookings/:token` · `POST /public/bookings/:token/cancel` | public (private link) | Customer manages their booking |
+| `GET /public/bookings/:token` · `GET /public/bookings/:token/availability` · `POST /public/bookings/:token/move` · `/cancel` | public (private link) | Customer manages their booking |
 
 Example: book through the public API, as the booking page does.
 
@@ -164,7 +166,7 @@ These features help a business meet its obligations; they do not make a deployme
 ## Testing
 
 ```bash
-npm test                 # 59 unit + API tests, no external services needed
+npm test                 # 66 unit + API tests, no external services needed
 npm run test:coverage
 npm run typecheck
 ```
