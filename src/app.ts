@@ -177,7 +177,12 @@ export async function buildApp(config: Config, opts: BuildOptions = {}): Promise
   await app.register(swaggerUi, { routePrefix: "/docs", staticCSP: true });
 
   // ───── routes ─────
-  app.get("/health", { schema: { tags: ["health"], summary: "Liveness probe" } }, async () => ({ status: "ok" }));
+  // The portfolio site pings /health to wake this free-tier demo, so only this
+  // response may be read cross-origin; everything else stays same-origin.
+  app.get("/health", { schema: { tags: ["health"], summary: "Liveness probe" } }, async (_req, reply) => {
+    reply.header("cross-origin-resource-policy", "cross-origin");
+    return { status: "ok" };
+  });
   app.get("/demo-account", { schema: { tags: ["health"], summary: "The shared demo sign-in, when this server is a public demo" } }, async () => ({ demo: config.DEMO_ACCOUNT ? DEMO_LOGIN : null }));
   app.get("/ready", { schema: { tags: ["health"], summary: "Readiness probe (checks the database)" } }, async (_req, reply) => {
     try {
